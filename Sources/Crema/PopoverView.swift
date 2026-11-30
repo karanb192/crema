@@ -1,10 +1,12 @@
 import SwiftUI
+import ServiceManagement
 import CremaCore
 
 /// The popover shown when the menu bar cup is clicked. Header verdict, the
 /// rules and the sessions they cover, then the "right now" intent chips.
 struct PopoverView: View {
     @EnvironmentObject private var model: AppModel
+    @State private var opensAtLogin = SMAppService.mainApp.status == .enabled
 
     private let crema = Color(red: 0.706, green: 0.388, blue: 0.184) // #B4632F
 
@@ -190,6 +192,9 @@ struct PopoverView: View {
                 moreChip
             }
             screenOnRow
+            if !DemoMode.isScreenshotRun {
+                openAtLoginRow
+            }
             HStack {
                 Button("Pause Crema") { model.rest() }
                     .buttonStyle(.plain)
@@ -263,6 +268,37 @@ struct PopoverView: View {
             Spacer()
         }
         .help("The screen stays lit while anything holds the Mac awake. Without this, the screen can dim and lock while the Mac works underneath.")
+    }
+
+    /// Backed by the system Login Items list, so it stays in step with
+    /// System Settings > General > Login Items.
+    private var openAtLoginRow: some View {
+        HStack(spacing: 7) {
+            Toggle(isOn: Binding(
+                get: { opensAtLogin },
+                set: { setOpensAtLogin($0) }
+            )) {
+                Text("Open at login")
+                    .font(.system(size: 11.5))
+            }
+            .toggleStyle(.checkbox)
+            Spacer()
+        }
+        .onAppear { opensAtLogin = SMAppService.mainApp.status == .enabled }
+        .help("Start Crema when you log in to your Mac.")
+    }
+
+    private func setOpensAtLogin(_ on: Bool) {
+        do {
+            if on {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+        } catch {
+            NSLog("Crema: could not change open at login: \(error)")
+        }
+        opensAtLogin = SMAppService.mainApp.status == .enabled
     }
 
     private var menuPinActive: Bool {
