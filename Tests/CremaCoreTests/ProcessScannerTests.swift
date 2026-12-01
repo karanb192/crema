@@ -134,15 +134,55 @@ final class ProcessScannerTests: XCTestCase {
         }
     }
 
-    func testRereadsPathOnceAfterTheExecWindow() {
-        let start = Date(timeIntervalSince1970: 1_000)
-        // Read inside the first 2 s: once more after the window, then final.
-        XCTAssertFalse(ProcessScanner.needsPathRefresh(startTime: start, pathReadAt: start.addingTimeInterval(0.5),
-                                                       now: start.addingTimeInterval(1)))
-        XCTAssertTrue(ProcessScanner.needsPathRefresh(startTime: start, pathReadAt: start.addingTimeInterval(0.5),
-                                                      now: start.addingTimeInterval(5)))
-        XCTAssertFalse(ProcessScanner.needsPathRefresh(startTime: start, pathReadAt: start.addingTimeInterval(5),
-                                                       now: start.addingTimeInterval(60)))
+    func testWarmScannerRecognizesExecIntoSameNamedWatchedProgram() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let launcher = root.appendingPathComponent("runner")
+        let agent = root.appendingPathComponent("codex/runner")
+        try fm.createDirectory(at: agent.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("runner.c")
+        try """
+        #include <stdio.h>
+        #include <unistd.h>
+        int main(int argc, char **argv) {
+            puts("ready"); fflush(stdout);
+            if (getchar() == EOF || argc == 1) return 0;
+            execl(argv[1], argv[1], (char *)0);
+            return 1;
+        }
+        """.write(to: source, atomically: true, encoding: .utf8)
+        let compiler = Process()
+        compiler.executableURL = URL(fileURLWithPath: "/usr/bin/cc")
+        compiler.arguments = [source.path, "-o", launcher.path]
+        try compiler.run()
+        compiler.waitUntilExit()
+        guard compiler.terminationStatus == 0 else { return XCTFail("could not build the exec fixture") }
+        try fm.copyItem(at: launcher, to: agent)
+        let input = Pipe(), output = Pipe()
+        let child = Process()
+        child.executableURL = launcher
+        child.arguments = [agent.path]
+        child.standardInput = input
+        child.standardOutput = output
+        try child.run()
+        defer { try? input.fileHandleForWriting.close(); child.waitUntilExit() }
+        let ready = Data("ready\n".utf8)
+        guard output.fileHandleForReading.availableData == ready else { return XCTFail("launcher exited") }
+        let scanner = ProcessScanner()
+        func observe() throws -> ScannedProcess {
+            try XCTUnwrap(scanner.snapshot(readingCPUOf: { $0.pid == child.processIdentifier && $0.matches(pattern: "codex") })
+                .first { $0.pid == child.processIdentifier })
+        }
+        XCTAssertFalse(try observe().matches(pattern: "codex"))
+        Thread.sleep(forTimeInterval: 2.1)
+        XCTAssertFalse(try observe().hasCPU)
+        try input.fileHandleForWriting.write(contentsOf: Data([1]))
+        guard output.fileHandleForReading.availableData == ready else { return XCTFail("exec failed") }
+        let observed = try observe()
+        XCTAssertTrue(observed.path.hasSuffix("/" + root.lastPathComponent + "/codex/runner"))
+        XCTAssertTrue(observed.matches(pattern: "codex"))
+        XCTAssertTrue(observed.hasCPU)
     }
 
     func testByteSubstringSearch() {

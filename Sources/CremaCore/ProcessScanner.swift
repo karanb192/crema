@@ -81,20 +81,14 @@ public struct ScannedProcess: Equatable {
 /// no elevated privileges; anything we cannot read is skipped, never guessed.
 ///
 /// A scan has two phases. Every process gets its parent, start time and
-/// executable path, which rule matching needs; the path is cached per
-/// (pid, start time, command name), since it only changes on exec. The CPU
+/// executable path. Matching tokens are reused while the path and process
+/// start time stay the same. The CPU
 /// counters, the costly part, are read only for the process trees the caller
 /// asks for. Use one scanner for repeated scans so the cache carries over;
 /// it is not thread-safe.
 public final class ProcessScanner {
 
-    private struct CachedIdentity {
-        var startTime: Date
-        var command: String
-        var pathReadAt: Date
-        var process: ScannedProcess
-    }
-    private var identities: [pid_t: CachedIdentity] = [:]
+    private var identities: [pid_t: ScannedProcess] = [:]
     private var pathBuffer = [CChar](repeating: 0, count: 4 * 1024)
 
     public init() {}
@@ -110,11 +104,11 @@ public final class ProcessScanner {
     /// dropped, as a failed path or BSD read drops any process.
     public func snapshot(readingCPUOf readsCPU: (ScannedProcess) -> Bool) -> [ScannedProcess] {
         var processes: [ScannedProcess] = []
-        var seen: [pid_t: CachedIdentity] = [:]
+        var seen: [pid_t: ScannedProcess] = [:]
         for pid in Self.allPIDs() where pid > 0 {
             guard let identity = identity(for: pid) else { continue }
             seen[pid] = identity
-            processes.append(identity.process)
+            processes.append(identity)
         }
         identities = seen   // drops exited pids
 
@@ -146,50 +140,32 @@ public final class ProcessScanner {
         return processes.indices.filter { !unreadable.contains($0) }.map { processes[$0] }
     }
 
-    /// Parent, start time and path, the path reused while the process keeps
-    /// the same start time and command name.
-    private func identity(for pid: pid_t) -> CachedIdentity? {
+    private func identity(for pid: pid_t) -> ScannedProcess? {
         var bsd = proc_bsdinfo()
         let bsdSize = Int32(MemoryLayout<proc_bsdinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, bsdSize) == bsdSize else { return nil }
         let ppid = pid_t(bsd.pbi_ppid)
         let startTime = Date(timeIntervalSince1970:
             Double(bsd.pbi_start_tvsec) + Double(bsd.pbi_start_tvusec) / 1_000_000.0)
-        let command = withUnsafeBytes(of: bsd.pbi_comm) { raw in
-            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
-        }
-
-        let now = Date()
-        if var cached = identities[pid], cached.startTime == startTime, cached.command == command,
-           !Self.needsPathRefresh(startTime: startTime, pathReadAt: cached.pathReadAt, now: now) {
-            // Reparenting (to launchd when a parent exits) keeps the identity.
-            cached.process.ppid = ppid
-            return cached
-        }
 
         // Executable path -> basename. Buffer is 4*MAXPATHLEN, the documented
         // maximum for proc_pidpath (the PROC_PIDPATHINFO_MAXSIZE C macro does
         // not import into Swift, so we use its literal value).
         let pathLen = proc_pidpath(pid, &pathBuffer, UInt32(pathBuffer.count))
         guard pathLen > 0 else { return nil }
-        let path = String(decoding: pathBuffer.prefix(Int(pathLen)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        // exec can change the path while preserving the pid, start time and basename.
+        if var cached = identities[pid], cached.startTime == startTime,
+           pathBuffer.withUnsafeBytes({ cached.path.utf8.elementsEqual($0.prefix(Int(pathLen))) }) {
+            cached.ppid = ppid
+            return cached
+        }
+        let path = pathBuffer.withUnsafeBytes { String(decoding: $0.prefix(Int(pathLen)), as: UTF8.self) }
         let name = (path as NSString).lastPathComponent
         guard !name.isEmpty else { return nil }
         // cwd is left empty here and filled in lazily only for the few agent
         // processes that need it.
-        let process = ScannedProcess(pid: pid, ppid: ppid, name: name, path: path,
-                                     cpuNanos: 0, childCPUNanos: 0, startTime: startTime, cwd: "")
-        return CachedIdentity(startTime: startTime, command: command, pathReadAt: now, process: process)
-    }
-
-    /// Exec keeps the pid and start time, and keeps the command name when the
-    /// new program has the same basename (a launcher shim exec'ing the real
-    /// tool). A path read in a process's first seconds may predate such an
-    /// exec, so it is read once more after that window; later reads are final.
-    static func needsPathRefresh(startTime: Date, pathReadAt: Date, now: Date,
-                                 execWindow: TimeInterval = 2) -> Bool {
-        pathReadAt.timeIntervalSince(startTime) < execWindow
-            && now.timeIntervalSince(startTime) >= execWindow
+        return ScannedProcess(pid: pid, ppid: ppid, name: name, path: path,
+                              cpuNanos: 0, childCPUNanos: 0, startTime: startTime, cwd: "")
     }
 
     /// Own and reaped-children CPU in nanoseconds, or nil when either counter

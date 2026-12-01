@@ -41,7 +41,7 @@ final class AppModel: ObservableObject {
     /// Scan every 5 s while there is something to watch; every 30 s when no
     /// agent or batch process exists and nothing holds the Mac awake, so an
     /// idle Mac is not woken 12 times a minute for an empty answer. A new
-    /// agent is then noticed up to 30 s late, well inside any sleep timer.
+    /// short job can start and finish between idle scans.
     private let activeScanInterval: TimeInterval = 5
     private let idleScanInterval: TimeInterval = 30
     private var scansAutomatically = false
