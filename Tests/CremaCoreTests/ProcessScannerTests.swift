@@ -193,4 +193,10 @@ final class ProcessScannerTests: XCTestCase {
         XCTAssertTrue(ScannedProcess.utf8("café-claude", contains: "claude"))
     }
 
+    func testNonASCIINameKeepsCanonicalSubstringMatching() {
+        let process = ScannedProcess(pid: 1, ppid: 0, name: "cafe\u{301}-worker",
+                                     cpuNanos: 0, startTime: Date(), cwd: "")
+        XCTAssertTrue(process.matches(pattern: "CAFÉ"))
+    }
+
 }

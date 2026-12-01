@@ -27,6 +27,7 @@ public struct ScannedProcess: Equatable {
     /// Computed once: matching runs per process, per rule, several times a scan.
     public let tokens: Set<String>
     private let lowercasedName: String
+    private let asciiName: Bool
 
     public init(pid: pid_t, ppid: pid_t, name: String, path: String = "",
                 cpuNanos: UInt64, childCPUNanos: UInt64 = 0, startTime: Date, cwd: String) {
@@ -39,6 +40,7 @@ public struct ScannedProcess: Equatable {
         self.startTime = startTime
         self.cwd = cwd
         self.lowercasedName = name.lowercased()
+        self.asciiName = lowercasedName.utf8.allSatisfy { $0 < 128 }
         self.isInAppBundle = Self.utf8(path, contains: "/Contents/MacOS/") || Self.utf8(path, contains: ".app/")
         var tokens = Set(path.split(separator: "/").map { $0.lowercased() })
         tokens.insert(lowercasedName)
@@ -55,13 +57,14 @@ public struct ScannedProcess: Equatable {
     /// component or the basename), or a substring of the basename.
     ///
     /// Runs for every process against every rule several times a scan, so the
-    /// substring test compares UTF-8 bytes with memmem. Foundation's
-    /// `contains` walks Characters and was most of a scan's CPU. Byte
-    /// comparison does not treat composed and decomposed accents as equal,
-    /// which agent and tool names never need.
+    /// common ASCII names use a byte search. Other names keep Foundation's
+    /// matching of canonically equivalent Unicode spellings.
     public func matches(pattern: String) -> Bool {
         let needle = pattern.lowercased()
-        if Self.utf8(lowercasedName, contains: needle) { return true }
+        let matchesName = asciiName && needle.utf8.allSatisfy { $0 < 128 }
+            ? Self.utf8(lowercasedName, contains: needle)
+            : lowercasedName.contains(needle)
+        if matchesName { return true }
         return tokens.contains(needle)
     }
 
