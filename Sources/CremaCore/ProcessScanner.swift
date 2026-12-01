@@ -80,8 +80,7 @@ public struct ScannedProcess: Equatable {
     }
 }
 
-/// Reads the live process table with libproc. Same-user processes only need
-/// no elevated privileges; anything we cannot read is skipped, never guessed.
+/// Reads the live process table with libproc. Unreadable processes are skipped.
 ///
 /// A scan has two phases. Every process gets its parent, start time and
 /// executable path. Matching tokens are reused while the path and process
@@ -105,11 +104,11 @@ public final class ProcessScanner {
     /// `readsCPU` is true and all of their descendants. The others come back
     /// with `hasCPU == false`. A process whose counters cannot be read is
     /// dropped, as a failed path or BSD read drops any process.
-    public func snapshot(readingCPUOf readsCPU: (ScannedProcess) -> Bool) -> [ScannedProcess] {
+    public func snapshot(forUser user: uid_t? = nil, readingCPUOf readsCPU: (ScannedProcess) -> Bool) -> [ScannedProcess] {
         var processes: [ScannedProcess] = []
         var seen: [pid_t: ScannedProcess] = [:]
-        for pid in Self.allPIDs() where pid > 0 {
-            guard let identity = identity(for: pid) else { continue }
+        for pid in Self.allPIDs(forUser: user) where pid > 0 {
+            guard let identity = identity(for: pid, user: user) else { continue }
             seen[pid] = identity
             processes.append(identity)
         }
@@ -143,10 +142,11 @@ public final class ProcessScanner {
         return processes.indices.filter { !unreadable.contains($0) }.map { processes[$0] }
     }
 
-    private func identity(for pid: pid_t) -> ScannedProcess? {
+    private func identity(for pid: pid_t, user: uid_t?) -> ScannedProcess? {
         var bsd = proc_bsdinfo()
         let bsdSize = Int32(MemoryLayout<proc_bsdinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, bsdSize) == bsdSize else { return nil }
+        if let user, bsd.pbi_uid != user { return nil }
         let ppid = pid_t(bsd.pbi_ppid)
         let startTime = Date(timeIntervalSince1970:
             Double(bsd.pbi_start_tvsec) + Double(bsd.pbi_start_tvusec) / 1_000_000.0)
@@ -195,9 +195,10 @@ public final class ProcessScanner {
         return (own, reaped)
     }
 
-    static func allPIDs() -> [pid_t] {
+    static func allPIDs(forUser user: uid_t? = nil) -> [pid_t] {
         let stride = MemoryLayout<pid_t>.stride
-        let needed = proc_listpids(UInt32(PROC_ALL_PIDS), 0, nil, 0)
+        let selector = UInt32(user == nil ? PROC_ALL_PIDS : PROC_UID_ONLY)
+        let needed = proc_listpids(selector, user ?? 0, nil, 0)
         guard needed > 0 else { return [] }
 
         // proc_listpids gives no "buffer was too small" signal: a completely
@@ -207,7 +208,7 @@ public final class ProcessScanner {
         var capacity = Int(needed) / stride + 32
         for _ in 0..<6 {
             var pids = [pid_t](repeating: 0, count: capacity)
-            let written = proc_listpids(UInt32(PROC_ALL_PIDS), 0, &pids, Int32(capacity * stride))
+            let written = proc_listpids(selector, user ?? 0, &pids, Int32(capacity * stride))
             guard written > 0 else { return [] }
             let count = Int(written) / stride
             if count < capacity {

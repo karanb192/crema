@@ -26,6 +26,13 @@ final class ProcessScannerTests: XCTestCase {
         XCTAssertTrue(cwd.hasPrefix("/"))
     }
 
+    func testAppScanOnlyIncludesProcessesOwnedByRequestedUser() {
+        let scanner = ProcessScanner()
+        XCTAssertTrue(scanner.snapshot(forUser: geteuid(), readingCPUOf: { _ in false }).contains { $0.pid == getpid() })
+        let otherUser: uid_t = geteuid() == 0 ? 1 : 0
+        XCTAssertFalse(scanner.snapshot(forUser: otherUser, readingCPUOf: { _ in false }).contains { $0.pid == getpid() })
+    }
+
     func testTicksConvertToNanosecondsOnAppleSiliconTimebase() {
         // 24 ticks of 125/3 ns each is exactly 1000 ns.
         XCTAssertEqual(ProcessScanner.nanos(fromTicks: 24, numer: 125, denom: 3), 1_000)

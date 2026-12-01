@@ -32,7 +32,7 @@ final class SessionScanner: SessionScanning {
     }
 
     func run(rules: [Rule], now: Date) -> Output {
-        evaluate(scanner.snapshot(readingCPUOf:), rules: rules, now: now)
+        evaluate({ scanner.snapshot(forUser: geteuid(), readingCPUOf: $0) }, rules: rules, now: now)
     }
 
     func evaluate(_ snapshot: ((ScannedProcess) -> Bool) -> [ScannedProcess], rules: [Rule], now: Date,
