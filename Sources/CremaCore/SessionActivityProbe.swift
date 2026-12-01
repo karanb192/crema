@@ -90,7 +90,25 @@ public struct SessionActivityProbe {
                                  name: json["name"] as? String,
                                  status: json["status"] as? String,
                                  entrypoint: json["entrypoint"] as? String,
-                                 cwd: json["cwd"] as? String)
+                                 cwd: (json["cwd"] as? String).flatMap { $0.isEmpty ? nil : $0 })
+    }
+
+    public struct DirectoryID: Hashable {
+        fileprivate let device: dev_t
+        fileprivate let inode: ino_t
+    }
+
+    private func projectDirectory(for cwd: String) -> String {
+        projectsRoot + "/" + Self.encodeProjectPath(cwd)
+    }
+
+    /// A symlink or a spelling that encodes to the same project folder shares
+    /// its transcript writes. Compare the resolved filesystem identities.
+    public func directoryID(for cwd: String) -> DirectoryID? {
+        guard !cwd.isEmpty else { return nil }
+        var info = stat()
+        guard stat(projectDirectory(for: cwd), &info) == 0 else { return nil }
+        return DirectoryID(device: info.st_dev, inode: info.st_ino)
     }
 
     /// Last transcript write for a Claude Code session with this working
@@ -99,7 +117,7 @@ public struct SessionActivityProbe {
     /// transcript in the project folder counts.
     public func lastClaudeWrite(cwd: String, sessionID: String? = nil) -> Date? {
         guard !cwd.isEmpty else { return nil }
-        let dir = projectsRoot + "/" + Self.encodeProjectPath(cwd)
+        let dir = projectDirectory(for: cwd)
         if let sessionID {
             return modificationDate(dir + "/" + sessionID + ".jsonl")
         }

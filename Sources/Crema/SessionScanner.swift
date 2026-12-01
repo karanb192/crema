@@ -26,18 +26,19 @@ final class SessionScanner: SessionScanning {
     private let detector = TurnDetector()
     private let shellJobs = ShellJobTracker()
 
-    /// argv and CLAUDE_CONFIG_DIR never change for a running process, so they
-    /// are read once per (pid, start time).
-    private struct CommandLine {
-        var startTime: Date
+    struct CommandLine {
         var arguments: [String]
         var configDir: String?
     }
-    private var commandLines: [pid_t: CommandLine] = [:]
 
     func run(rules: [Rule], now: Date) -> Output {
-        var processes = scanner.snapshot()
+        evaluate(scanner.snapshot(), rules: rules, now: now)
+    }
 
+    func evaluate(_ snapshot: [ScannedProcess], rules: [Rule], now: Date,
+                  commandLineFor: (pid_t) -> CommandLine = SessionScanner.readCommandLine,
+                  cwdFor: (pid_t) -> String = ProcessScanner.cwd(for:)) -> Output {
+        var processes = snapshot
         let agentRules = rules.filter { $0.enabled && $0.kind == .whileAgentWorking }
         func isAgentProcess(_ p: ScannedProcess) -> Bool {
             !p.isInAppBundle && !p.isAgentHelper && agentRules.contains { $0.matches(p) }
@@ -49,13 +50,9 @@ final class SessionScanner: SessionScanning {
         var sessionIDs: [pid_t: String] = [:]
         var probes: [pid_t: SessionActivityProbe] = [:]
         var accounts: [pid_t: String] = [:]
-        var liveCommandLines: [pid_t: CommandLine] = [:]
         for index in processes.indices where isAgentProcess(processes[index]) {
             let process = processes[index]
-            let commandLine = commandLines[process.pid].flatMap { $0.startTime == process.startTime ? $0 : nil }
-                ?? Self.readCommandLine(process)
-            // An empty read (the OS declined, or mid-exec) is retried next scan.
-            if !commandLine.arguments.isEmpty { liveCommandLines[process.pid] = commandLine }
+            let commandLine = commandLineFor(process.pid)
             let args = commandLine.arguments
 
             switch AgentPresets.preset(for: process)?.id {
@@ -80,16 +77,17 @@ final class SessionScanner: SessionScanning {
             default:
                 break
             }
-            processes[index].cwd = ProcessScanner.cwd(for: process.pid)
+            processes[index].cwd = cwdFor(process.pid)
         }
-        commandLines = liveCommandLines
 
-        // A cwd shared by more than one live agent process cannot use the
-        // directory-wide transcript signal, or an idle sibling would inherit a
-        // busy sibling's writes.
-        var cwdCounts: [String: Int] = [:]
-        for p in processes where isAgentProcess(p) && !p.cwd.isEmpty {
-            cwdCounts[p.cwd, default: 0] += 1
+        var directories: [pid_t: SessionActivityProbe.DirectoryID] = [:]
+        var readers: [SessionActivityProbe.DirectoryID: Int] = [:]
+        for process in processes {
+            let project = claudeSessions[process.pid]?.cwd ?? process.cwd
+            if let directory = probes[process.pid]?.directoryID(for: project) {
+                directories[process.pid] = directory
+                readers[directory, default: 0] += 1
+            }
         }
 
         let jobs = shellJobs.update(agents: processes.filter { probes[$0.pid] != nil },
@@ -102,7 +100,8 @@ final class SessionScanner: SessionScanning {
             // which a `cd` in the session can move.
             let cwd = info?.cwd ?? proc.cwd
             let sessionTranscript = sessionIDs[proc.pid].map { id in { probe.lastClaudeWrite(cwd: cwd, sessionID: id) } }
-            let directoryTranscript: (() -> Date?)? = (cwdCounts[proc.cwd] ?? 0) <= 1
+            let exclusive = directories[proc.pid].map { readers[$0] == 1 } ?? false
+            let directoryTranscript: (() -> Date?)? = exclusive
                 ? { probe.lastClaudeWrite(cwd: cwd) } : nil
             return ClaudeTurnSignal.lastActive(hasRunningJob: jobs[proc.pid] != nil,
                                                isBusy: info?.isBusy,
@@ -134,11 +133,11 @@ final class SessionScanner: SessionScanning {
 
     private static let defaultClaudeConfigDir = ("~/.claude" as NSString).expandingTildeInPath
 
-    private static func readCommandLine(_ process: ScannedProcess) -> CommandLine {
-        let (args, environment) = ProcessScanner.commandLine(for: process.pid,
+    static func readCommandLine(_ pid: pid_t) -> CommandLine {
+        let (args, environment) = ProcessScanner.commandLine(for: pid,
                                                              environmentKeys: ["CLAUDE_CONFIG_DIR"])
         let configDir = environment["CLAUDE_CONFIG_DIR"].flatMap { $0.isEmpty ? nil : $0 }
-        return CommandLine(startTime: process.startTime, arguments: args, configDir: configDir)
+        return CommandLine(arguments: args, configDir: configDir)
     }
 
     /// "personal" for ~/.claude-personal, the folder name for any other
