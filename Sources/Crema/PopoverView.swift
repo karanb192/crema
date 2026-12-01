@@ -6,7 +6,7 @@ import CremaCore
 /// rules and the sessions they cover, then the "right now" intent chips.
 struct PopoverView: View {
     @EnvironmentObject private var model: AppModel
-    @State private var opensAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var loginItem = LoginItem(status: SMAppService.mainApp.status)
 
     private let crema = Color(red: 0.706, green: 0.388, blue: 0.184) // #B4632F
 
@@ -273,32 +273,36 @@ struct PopoverView: View {
     /// Backed by the system Login Items list, so it stays in step with
     /// System Settings > General > Login Items.
     private var openAtLoginRow: some View {
-        HStack(spacing: 7) {
-            Toggle(isOn: Binding(
-                get: { opensAtLogin },
-                set: { setOpensAtLogin($0) }
-            )) {
-                Text("Open at login")
-                    .font(.system(size: 11.5))
+        VStack(alignment: .leading, spacing: 4) {
+            switch loginItem.status {
+            case .requiresApproval:
+                Text("Open at login needs your approval.")
+                HStack {
+                    Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
+                    Button("Cancel request") { loginItem.setEnabled(false, using: SMAppService.mainApp) }
+                }
+                .controlSize(.small)
+            case .enabled, .notRegistered:
+                Toggle("Open at login", isOn: Binding(
+                    get: { loginItem.status == .enabled },
+                    set: { loginItem.setEnabled($0, using: SMAppService.mainApp) }
+                ))
+                .toggleStyle(.checkbox)
+            default:
+                Text("Open at login is unavailable.")
             }
-            .toggleStyle(.checkbox)
-            Spacer()
+            if let error = loginItem.errorMessage {
+                Text(error)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
-        .onAppear { opensAtLogin = SMAppService.mainApp.status == .enabled }
+        .font(.system(size: 11.5))
+        .onAppear { loginItem.refresh(from: SMAppService.mainApp) }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            loginItem.refresh(from: SMAppService.mainApp)
+        }
         .help("Start Crema when you log in to your Mac.")
-    }
-
-    private func setOpensAtLogin(_ on: Bool) {
-        do {
-            if on {
-                try SMAppService.mainApp.register()
-            } else {
-                try SMAppService.mainApp.unregister()
-            }
-        } catch {
-            NSLog("Crema: could not change open at login: \(error)")
-        }
-        opensAtLogin = SMAppService.mainApp.status == .enabled
     }
 
     private var menuPinActive: Bool {
