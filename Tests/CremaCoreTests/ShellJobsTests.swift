@@ -22,7 +22,10 @@ final class ShellJobTrackerTests: XCTestCase {
                    proc(105, 104, "sleep", startedAfter: 602, cpu: 9_000),
                    proc(106, 104, "xcodebuild", startedAfter: 602, cpu: 5_000),
                    proc(107, 106, "DTServiceHub", startedAfter: 603, cpu: 100)]
-        let jobs = ShellJobTracker().update(agents: [agent], processes: all, now: at(700))
+        let tracker = ShellJobTracker()
+        XCTAssertTrue(tracker.update(agents: [agent], processes: all, now: at(700)).isEmpty)
+        let active = all.map { $0.pid == 106 ? proc(106, 104, "xcodebuild", startedAfter: 602, cpu: 6_000_000_000) : $0 }
+        let jobs = tracker.update(agents: [agent], processes: active, now: at(705))
         XCTAssertEqual(jobs[100], [.init(shellPID: 103, label: "xcodebuild")])
     }
 
@@ -40,9 +43,9 @@ final class ShellJobTrackerTests: XCTestCase {
             let tool = proc(104, 103, "server", startedAfter: 101, cpu: cpu)
             return !tracker.update(agents: [agent], processes: [agent, shell, tool], now: at(time)).isEmpty
         }
-        XCTAssertTrue(scan(0, 200))                     // first seen: counts
-        XCTAssertTrue(scan(0, 200 + 600))               // still inside the stall window
-        XCTAssertFalse(scan(0, 200 + 601))              // no CPU for 10 min: stalled
+        XCTAssertFalse(scan(0, 200))
+        XCTAssertFalse(scan(0, 200 + 600))
+        XCTAssertFalse(scan(0, 200 + 601))
         XCTAssertFalse(scan(1_000_000_000, 900))        // one CPU-second: not enough
         XCTAssertTrue(scan(6_000_000_000, 1_000))       // six CPU-seconds: progress again
         XCTAssertTrue(scan(6_000_000_000, 1_000 + 600))
@@ -67,7 +70,20 @@ final class ShellJobTrackerTests: XCTestCase {
     func testShellOfOnlySleepHasNoLabel() {
         let agent = proc(100, 1, "claude", startedAfter: 0)
         let all = [agent, proc(103, 100, "zsh", startedAfter: 60), proc(104, 103, "sleep", startedAfter: 61)]
-        let jobs = ShellJobTracker().update(agents: [agent], processes: all, now: at(120))
+        let tracker = ShellJobTracker()
+        _ = tracker.update(agents: [agent], processes: all, now: at(120))
+        let active = [agent, proc(103, 100, "zsh", startedAfter: 60, cpu: 6_000_000_000), all[2]]
+        let jobs = tracker.update(agents: [agent], processes: active, now: at(125))
         XCTAssertEqual(jobs[100], [.init(shellPID: 103, label: nil)])
+    }
+
+    func testExistingWatcherMustEarnRecentProgressAfterStartup() {
+        let tracker = ShellJobTracker()
+        let agent = proc(100, 1, "claude", startedAfter: 0)
+        for tick in 0...8 {
+            let shell = proc(103, 100, "sh", startedAfter: 60, cpu: UInt64(500 + tick) * 1_000_000_000)
+            let jobs = tracker.update(agents: [agent], processes: [agent, shell], now: at(Double(700 + tick * 300)))
+            XCTAssertTrue(jobs.isEmpty)
+        }
     }
 }

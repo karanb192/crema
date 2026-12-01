@@ -104,7 +104,7 @@ final class SessionScanner: SessionScanning {
             let directoryTranscript: (() -> Date?)? = exclusive
                 ? { probe.lastClaudeWrite(cwd: cwd) } : nil
             return ClaudeTurnSignal.lastActive(hasRunningJob: jobs[proc.pid] != nil,
-                                               isBusy: info?.isBusy,
+                                               isBusy: info?.isBusy(at: now),
                                                sessionTranscript: sessionTranscript,
                                                directoryTranscript: directoryTranscript,
                                                now: now)

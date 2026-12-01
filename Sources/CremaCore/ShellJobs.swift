@@ -42,7 +42,8 @@ public final class ShellJobTracker {
     private struct Progress {
         var startTime: Date
         var cpuNanos: UInt64
-        var lastProgressAt: Date
+        var lastSampleAt: Date
+        var increments: [(at: Date, nanos: UInt64)] = []
     }
 
     private let config: Config
@@ -70,21 +71,20 @@ public final class ShellJobTracker {
 
                 let tree = Self.subtree(of: shell, children: children)
                 let cpu = tree.reduce(UInt64(0)) { $0 &+ $1.cpuNanos &+ $1.childCPUNanos }
-                // A job seen for the first time (new, or already running when
-                // Crema started) gets one stall window from now to show progress.
                 var record = progress[shell.pid].flatMap { $0.startTime == shell.startTime ? $0 : nil }
-                    ?? Progress(startTime: shell.startTime, cpuNanos: cpu, lastProgressAt: now)
-                if cpu < record.cpuNanos {
-                    // A descendant exited and its CPU left the tree: rebase.
-                    record.cpuNanos = cpu
-                } else if cpu >= record.cpuNanos &+ UInt64(config.progressCPU * 1_000_000_000) {
-                    record.cpuNanos = cpu
-                    record.lastProgressAt = now
+                    ?? Progress(startTime: shell.startTime, cpuNanos: cpu, lastSampleAt: now)
+                record.increments.removeAll { now.timeIntervalSince($0.at) > config.stallTimeout || $0.at > now }
+                let elapsed = now.timeIntervalSince(record.lastSampleAt)
+                if elapsed > 0, elapsed <= config.stallTimeout, cpu > record.cpuNanos {
+                    record.increments.append((now, cpu - record.cpuNanos))
                 }
+                record.cpuNanos = cpu
+                record.lastSampleAt = now
                 live[shell.pid] = record
 
+                let recentCPU = record.increments.reduce(UInt64(0)) { $0 &+ $1.nanos }
                 guard age >= config.minimumAge,
-                      now.timeIntervalSince(record.lastProgressAt) <= config.stallTimeout else { continue }
+                      recentCPU >= UInt64(config.progressCPU * 1_000_000_000) else { continue }
                 result[agent.pid, default: []].append(
                     Job(shellPID: shell.pid, label: Self.busiestCommand(in: tree.dropFirst())))
             }

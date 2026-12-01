@@ -60,14 +60,15 @@ final class SessionActivityProbeTests: XCTestCase {
         try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: root) }
         let start = Date(timeIntervalSince1970: 1_795_000_000)
-        let json = #"{"pid":4242,"sessionId":"s1","name":"Crema Agents","status":"busy","entrypoint":"t3-code","cwd":"/p","startedAt":1795000000500}"#
+        let json = #"{"pid":4242,"sessionId":"s1","name":"Sample","status":"busy","statusUpdatedAt":1795000001000,"entrypoint":"t3-code","cwd":"/p","startedAt":1795000000500}"#
         try json.write(toFile: root + "/4242.json", atomically: true, encoding: .utf8)
 
         let probe = SessionActivityProbe(projectsRoot: root, sessionsRoot: root)
         let info = try XCTUnwrap(probe.claudeSession(pid: 4242, processStart: start))
         XCTAssertEqual(info.sessionID, "s1")
-        XCTAssertEqual(info.name, "Crema Agents")
-        XCTAssertEqual(info.isBusy, true)
+        XCTAssertEqual(info.name, "Sample")
+        XCTAssertEqual(info.isBusy(at: start.addingTimeInterval(2)), true)
+        XCTAssertNil(info.isBusy(at: start.addingTimeInterval(1802)))
         XCTAssertEqual(info.hostName, "T3 Code")
         XCTAssertEqual(info.cwd, "/p")
         XCTAssertNil(probe.claudeSession(pid: 1, processStart: start))
@@ -90,6 +91,24 @@ final class SessionActivityProbeTests: XCTestCase {
 final class ClaudeTurnSignalTests: XCTestCase {
     let now = Date(timeIntervalSince1970: 2_000_000)
     let written = Date(timeIntervalSince1970: 1_999_990)
+
+    func testUnconfirmedBusyAndUnknownStatusFallBackToOtherActivity() {
+        let records = [
+            ClaudeSessionInfo(status: "busy"),
+            ClaudeSessionInfo(status: "busy", statusUpdatedAt: now.addingTimeInterval(-1801)),
+            ClaudeSessionInfo(status: "busy", statusUpdatedAt: now.addingTimeInterval(60)),
+            ClaudeSessionInfo(status: "shell", statusUpdatedAt: now)
+        ]
+        for record in records {
+            let busy = record.isBusy(at: now)
+            XCTAssertNil(busy)
+            XCTAssertNil(ClaudeTurnSignal.lastActive(hasRunningJob: false, isBusy: busy,
+                                                     sessionTranscript: nil, directoryTranscript: nil, now: now))
+            XCTAssertEqual(ClaudeTurnSignal.lastActive(hasRunningJob: false, isBusy: busy,
+                                                       sessionTranscript: { self.written }, directoryTranscript: nil,
+                                                       now: now), written)
+        }
+    }
 
     func testRunningJobBeatsIdle() {
         XCTAssertEqual(ClaudeTurnSignal.lastActive(hasRunningJob: true, isBusy: false,
