@@ -1,12 +1,12 @@
 import SwiftUI
-import ServiceManagement
 import CremaCore
+import ServiceManagement
 
 /// The popover shown when the menu bar cup is clicked. Header verdict, the
 /// rules and the sessions they cover, then the "right now" intent chips.
 struct PopoverView: View {
     @EnvironmentObject private var model: AppModel
-    @State private var loginItem = LoginItem(status: SMAppService.mainApp.status)
+    @State private var loginItem = LoginItem(status: .notRegistered)
 
     private let crema = Color(red: 0.706, green: 0.388, blue: 0.184) // #B4632F
 
