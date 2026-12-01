@@ -7,22 +7,27 @@ public struct ClaudeSessionInfo: Equatable {
     public var sessionID: String?
     public var name: String?        // session title, e.g. a T3 Code thread name
     public var status: String?      // "busy" while mid-turn, "idle" at a prompt
+    public var statusUpdatedAt: Date?
     public var entrypoint: String?  // e.g. "t3-code"
     public var cwd: String?         // the session's project directory
 
     public init(sessionID: String? = nil, name: String? = nil,
-                status: String? = nil, entrypoint: String? = nil, cwd: String? = nil) {
+                status: String? = nil, statusUpdatedAt: Date? = nil, entrypoint: String? = nil, cwd: String? = nil) {
         self.sessionID = sessionID
         self.name = name
         self.status = status
+        self.statusUpdatedAt = statusUpdatedAt
         self.entrypoint = entrypoint
         self.cwd = cwd
     }
 
-    /// True or false when Claude reported a known status, nil otherwise.
-    public var isBusy: Bool? {
+    /// A stuck busy record must eventually yield to transcripts and CPU.
+    public func isBusy(at now: Date) -> Bool? {
         switch status {
-        case "busy": return true
+        case "busy":
+            guard let statusUpdatedAt,
+                  (0...1800).contains(now.timeIntervalSince(statusUpdatedAt)) else { return nil }
+            return true
         case "idle": return false
         default: return nil
         }
@@ -89,6 +94,9 @@ public struct SessionActivityProbe {
         return ClaudeSessionInfo(sessionID: json["sessionId"] as? String,
                                  name: json["name"] as? String,
                                  status: json["status"] as? String,
+                                 statusUpdatedAt: (json["statusUpdatedAt"] as? Double).map {
+                                     Date(timeIntervalSince1970: $0 / 1000)
+                                 },
                                  entrypoint: json["entrypoint"] as? String,
                                  cwd: (json["cwd"] as? String).flatMap { $0.isEmpty ? nil : $0 })
     }

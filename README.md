@@ -99,7 +99,7 @@ Known gaps, stated here so you do not find them the hard way:
 - With no agent, batch process or active hold, Crema schedules checks 30 seconds apart instead of 5. macOS can delay the timer, and a short job can start and finish between checks. Opening the popover requests a check immediately.
 - Closing the lid on battery sleeps the Mac, by design. Lid open or clamshell mode are the supported shapes. See [Leave the lid open](#leave-the-lid-open).
 - Crema only sees its own holds. A stray hand-started caffeinate or another app's assertion is invisible to it for now; the radar for that is the top roadmap item.
-- Session names and the busy or idle status come from `sessions/<pid>.json`, a file Claude Code writes for itself, not a documented interface. If it changes, Crema falls back to folder names and the CPU and transcript signals. A Claude Code process stuck in busy keeps reading as working.
+- Claude Code writes its session names and status to `sessions/<pid>.json`, an undocumented format. A busy status on its own lasts up to 30 minutes from Claude’s status timestamp. Older, missing or future timestamps fall back to transcript writes, shell progress and CPU. A long quiet turn can therefore need a manual hold.
 - The extra signal for a background shell command stops after 3 hours, or after 10 minutes with less than 5 CPU-seconds of progress. The independent CPU detector can still keep a busy descendant, such as a dev server, awake past 3 hours. Other agents use the CPU detector without this extra shell signal.
 - A Codex app server hosts many threads in one process, so it shows as one session named after its folder.
 - Apple Silicon only, macOS 13+.
