@@ -23,7 +23,7 @@ struct LoginItem {
         errorMessage = nil
         do {
             switch (enabled, status) {
-            case (true, .notRegistered): try service.register()
+            case (true, .notRegistered), (true, .notFound): try service.register()
             case (false, .enabled), (false, .requiresApproval): try service.unregister()
             default: return
             }
@@ -31,5 +31,8 @@ struct LoginItem {
             errorMessage = error.localizedDescription
         }
         status = service.status
+        if enabled, status == .notFound, errorMessage == nil {
+            errorMessage = "macOS could not find Crema. Move it to Applications, reopen it and try again."
+        }
     }
 }

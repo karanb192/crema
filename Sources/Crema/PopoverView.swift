@@ -282,7 +282,7 @@ struct PopoverView: View {
                     Button("Cancel request") { loginItem.setEnabled(false, using: SMAppService.mainApp) }
                 }
                 .controlSize(.small)
-            case .enabled, .notRegistered:
+            case .enabled, .notRegistered, .notFound:
                 Toggle("Open at login", isOn: Binding(
                     get: { loginItem.status == .enabled },
                     set: { loginItem.setEnabled($0, using: SMAppService.mainApp) }

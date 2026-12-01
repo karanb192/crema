@@ -48,10 +48,20 @@ final class LoginItemTests: XCTestCase {
         XCTAssertEqual(item.status, .enabled)
         item.setEnabled(false, using: service)
         XCTAssertEqual(item.status, .notRegistered)
+    }
+
+    func testFreshInstallCanRegisterWhenSystemInitiallyReturnsNotFound() {
+        let service = Service()
         service.status = .notFound
+        service.registeredStatus = .notFound
+        var item = LoginItem(status: .notFound)
         item.setEnabled(true, using: service)
-        XCTAssertEqual(item.status, .notFound)
-        XCTAssertEqual(service.registerCalls, 0)
+        XCTAssertEqual(service.registerCalls, 1)
+        XCTAssertNotNil(item.errorMessage)
+        service.registeredStatus = .requiresApproval
+        item.setEnabled(true, using: service)
+        XCTAssertEqual(item.status, .requiresApproval)
+        XCTAssertNil(item.errorMessage)
     }
 
     func testFailuresKeepSystemStatusAndProvideVisibleFeedbackUntilRecovery() {
