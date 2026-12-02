@@ -55,7 +55,7 @@ final class TranscriptAttributionTests: XCTestCase {
                            startTime: now.addingTimeInterval(-900), cwd: "")
         }
         let rule = Rule(displayName: "Claude", pattern: "claude", kind: .whileAgentWorking)
-        return SessionScanner().evaluate(processes, rules: [rule], now: now, commandLineFor: { pid in
+        return SessionScanner().evaluate({ _ in processes }, rules: [rule], now: now, commandLineFor: { pid in
             let config = self.root.appendingPathComponent(accounts[Int(pid) - 101])
             return .init(arguments: ["claude"], configDir: config.path)
         }, cwdFor: { directories[Int($0) - 101] }).workingPIDs

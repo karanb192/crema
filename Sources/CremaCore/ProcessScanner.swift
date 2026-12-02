@@ -9,11 +9,14 @@ import Darwin
 /// where "claude" does appear.
 public struct ScannedProcess: Equatable {
     public let pid: pid_t
-    public let ppid: pid_t
+    public internal(set) var ppid: pid_t
     public let name: String        // executable basename
     public let path: String        // full executable path
-    public let cpuNanos: UInt64     // cumulative CPU time (user + system), nanoseconds
-    public let childCPUNanos: UInt64 // CPU of children this process has reaped, nanoseconds
+    public internal(set) var cpuNanos: UInt64      // cumulative CPU time (user + system), nanoseconds
+    public internal(set) var childCPUNanos: UInt64 // CPU of children this process has reaped, nanoseconds
+    /// False when the scan skipped this process's CPU counters (it is outside
+    /// every watched agent's process tree); both CPU values are then 0.
+    public internal(set) var hasCPU = true
     public let startTime: Date      // process start
     public var cwd: String          // best-effort working directory, "" if unavailable
     /// Set by the session scanner for an agent's own background helpers
@@ -24,6 +27,7 @@ public struct ScannedProcess: Equatable {
     /// Computed once: matching runs per process, per rule, several times a scan.
     public let tokens: Set<String>
     private let lowercasedName: String
+    private let asciiName: Bool
 
     public init(pid: pid_t, ppid: pid_t, name: String, path: String = "",
                 cpuNanos: UInt64, childCPUNanos: UInt64 = 0, startTime: Date, cwd: String) {
@@ -36,6 +40,8 @@ public struct ScannedProcess: Equatable {
         self.startTime = startTime
         self.cwd = cwd
         self.lowercasedName = name.lowercased()
+        self.asciiName = lowercasedName.utf8.allSatisfy { $0 < 128 }
+        self.isInAppBundle = Self.utf8(path, contains: "/Contents/MacOS/") || Self.utf8(path, contains: ".app/")
         var tokens = Set(path.split(separator: "/").map { $0.lowercased() })
         tokens.insert(lowercasedName)
         self.tokens = tokens
@@ -44,87 +50,135 @@ public struct ScannedProcess: Equatable {
     /// True when the executable lives inside a .app bundle. Installed CLI
     /// agents never do, so this filters out GUI apps (Anthropic's Claude
     /// desktop app and its "Claude Helper" processes) from agent matching.
-    public var isInAppBundle: Bool {
-        path.contains("/Contents/MacOS/") || path.contains(".app/")
-    }
+    /// Computed once at init: it is checked for every process on every pass.
+    public let isInAppBundle: Bool
 
     /// True when `pattern` names this process: an exact token (a path
     /// component or the basename), or a substring of the basename.
+    ///
+    /// Runs for every process against every rule several times a scan, so the
+    /// common ASCII names use a byte search. Other names keep Foundation's
+    /// matching of canonically equivalent Unicode spellings.
     public func matches(pattern: String) -> Bool {
         let needle = pattern.lowercased()
-        if lowercasedName.contains(needle) { return true }
+        let matchesName = asciiName && needle.utf8.allSatisfy { $0 < 128 }
+            ? Self.utf8(lowercasedName, contains: needle)
+            : lowercasedName.contains(needle)
+        if matchesName { return true }
         return tokens.contains(needle)
+    }
+
+    static func utf8(_ haystack: String, contains needle: String) -> Bool {
+        var haystack = haystack, needle = needle
+        return haystack.withUTF8 { h in
+            needle.withUTF8 { n in
+                guard !n.isEmpty else { return false }   // as Foundation: "" matches nothing
+                guard n.count <= h.count, let hBase = h.baseAddress, let nBase = n.baseAddress else { return false }
+                return memmem(hBase, h.count, nBase, n.count) != nil
+            }
+        }
     }
 }
 
-/// Reads the live process table with libproc. Same-user processes only need
-/// no elevated privileges; anything we cannot read is skipped, never guessed.
-public struct ProcessScanner {
+/// Reads the live process table with libproc. Unreadable processes are skipped.
+///
+/// A scan has two phases. Every process gets its parent, start time and
+/// executable path. Matching tokens are reused while the path and process
+/// start time stay the same. The CPU
+/// counters, the costly part, are read only for the process trees the caller
+/// asks for. Use one scanner for repeated scans so the cache carries over;
+/// it is not thread-safe.
+public final class ProcessScanner {
+
+    private var identities: [pid_t: ScannedProcess] = [:]
+    private var pathBuffer = [CChar](repeating: 0, count: 4 * 1024)
 
     public init() {}
 
+    /// Every readable process, with CPU counters for all of them.
     public func snapshot() -> [ScannedProcess] {
-        var result: [ScannedProcess] = []
-        for pid in Self.allPIDs() where pid > 0 {
-            guard let info = Self.info(for: pid) else { continue }
-            result.append(info)
-        }
-        return result
+        snapshot(readingCPUOf: { _ in true })
     }
 
-    static func allPIDs() -> [pid_t] {
-        let stride = MemoryLayout<pid_t>.stride
-        let needed = proc_listpids(UInt32(PROC_ALL_PIDS), 0, nil, 0)
-        guard needed > 0 else { return [] }
+    /// Every readable process; CPU counters only for processes where
+    /// `readsCPU` is true and all of their descendants. The others come back
+    /// with `hasCPU == false`. A process whose counters cannot be read is
+    /// dropped, as a failed path or BSD read drops any process.
+    public func snapshot(forUser user: uid_t? = nil, readingCPUOf readsCPU: (ScannedProcess) -> Bool) -> [ScannedProcess] {
+        var processes: [ScannedProcess] = []
+        var seen: [pid_t: ScannedProcess] = [:]
+        for pid in Self.allPIDs(forUser: user) where pid > 0 {
+            guard let identity = identity(for: pid, user: user) else { continue }
+            seen[pid] = identity
+            processes.append(identity)
+        }
+        identities = seen   // drops exited pids
 
-        // proc_listpids gives no "buffer was too small" signal: a completely
-        // full buffer is indistinguishable from an exact fit. So if the fill
-        // comes back full (processes appeared between the sizing and fill
-        // calls), grow and retry rather than silently truncating the table.
-        var capacity = Int(needed) / stride + 32
-        for _ in 0..<6 {
-            var pids = [pid_t](repeating: 0, count: capacity)
-            let written = proc_listpids(UInt32(PROC_ALL_PIDS), 0, &pids, Int32(capacity * stride))
-            guard written > 0 else { return [] }
-            let count = Int(written) / stride
-            if count < capacity {
-                return Array(pids.prefix(count))
+        var children: [pid_t: [Int]] = [:]
+        for (index, process) in processes.enumerated() where process.ppid != process.pid {
+            children[process.ppid, default: []].append(index)
+        }
+        var stack = processes.indices.filter { readsCPU(processes[$0]) }
+        var tracked = Set<Int>()
+        while let index = stack.popLast() {
+            guard tracked.insert(index).inserted else { continue }
+            stack.append(contentsOf: children[processes[index].pid] ?? [])
+        }
+
+        var unreadable = Set<Int>()
+        for index in processes.indices {
+            guard tracked.contains(index) else {
+                processes[index].hasCPU = false
+                continue
             }
-            capacity *= 2   // buffer was full; there may be more
+            guard let cpu = Self.cpu(for: processes[index].pid) else {
+                unreadable.insert(index)
+                continue
+            }
+            processes[index].cpuNanos = cpu.own
+            processes[index].childCPUNanos = cpu.reaped
         }
-        return []
+        guard !unreadable.isEmpty else { return processes }
+        return processes.indices.filter { !unreadable.contains($0) }.map { processes[$0] }
     }
 
-    static func info(for pid: pid_t) -> ScannedProcess? {
-        // Executable path -> basename. Buffer is 4*MAXPATHLEN, the documented
-        // maximum for proc_pidpath (the PROC_PIDPATHINFO_MAXSIZE C macro does
-        // not import into Swift, so we use its literal value).
-        let maxPath = 4 * 1024
-        var pathBuffer = [CChar](repeating: 0, count: maxPath)
-        let pathLen = proc_pidpath(pid, &pathBuffer, UInt32(maxPath))
-        guard pathLen > 0 else { return nil }
-        let path = String(cString: pathBuffer)
-        let name = (path as NSString).lastPathComponent
-        guard !name.isEmpty else { return nil }
-
-        // BSD info -> ppid and start time.
+    private func identity(for pid: pid_t, user: uid_t?) -> ScannedProcess? {
         var bsd = proc_bsdinfo()
         let bsdSize = Int32(MemoryLayout<proc_bsdinfo>.size)
-        let bsdRet = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, bsdSize)
-        guard bsdRet == bsdSize else { return nil }
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, bsdSize) == bsdSize else { return nil }
+        if let user, bsd.pbi_uid != user { return nil }
         let ppid = pid_t(bsd.pbi_ppid)
         let startTime = Date(timeIntervalSince1970:
             Double(bsd.pbi_start_tvsec) + Double(bsd.pbi_start_tvusec) / 1_000_000.0)
 
-        // Task info -> cumulative CPU nanoseconds.
+        // Executable path -> basename. Buffer is 4*MAXPATHLEN, the documented
+        // maximum for proc_pidpath (the PROC_PIDPATHINFO_MAXSIZE C macro does
+        // not import into Swift, so we use its literal value).
+        let pathLen = proc_pidpath(pid, &pathBuffer, UInt32(pathBuffer.count))
+        guard pathLen > 0 else { return nil }
+        // exec can change the path while preserving the pid, start time and basename.
+        if var cached = identities[pid], cached.startTime == startTime,
+           pathBuffer.withUnsafeBytes({ cached.path.utf8.elementsEqual($0.prefix(Int(pathLen))) }) {
+            cached.ppid = ppid
+            return cached
+        }
+        let path = pathBuffer.withUnsafeBytes { String(decoding: $0.prefix(Int(pathLen)), as: UTF8.self) }
+        let name = (path as NSString).lastPathComponent
+        guard !name.isEmpty else { return nil }
+        // cwd is left empty here and filled in lazily only for the few agent
+        // processes that need it.
+        return ScannedProcess(pid: pid, ppid: ppid, name: name, path: path,
+                              cpuNanos: 0, childCPUNanos: 0, startTime: startTime, cwd: "")
+    }
+
+    /// Own and reaped-children CPU in nanoseconds, or nil when either counter
+    /// is unreadable. A guessed value would become a baseline that the next
+    /// good reading is measured against.
+    static func cpu(for pid: pid_t) -> (own: UInt64, reaped: UInt64)? {
         var task = proc_taskinfo()
         let taskSize = Int32(MemoryLayout<proc_taskinfo>.size)
-        let taskRet = proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &task, taskSize)
-        // An unreadable counter drops the process from this scan, as a failed
-        // path or BSD read does. A guessed value would become a baseline that
-        // the next good reading is measured against.
-        guard taskRet == taskSize,
-              let cpuNanos = Self.nanos(fromTicks: task.pti_total_user &+ task.pti_total_system)
+        guard proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &task, taskSize) == taskSize,
+              let own = nanos(fromTicks: task.pti_total_user &+ task.pti_total_system)
         else { return nil }
 
         // A child that starts and exits between two scans is never in a
@@ -136,17 +190,33 @@ public struct ProcessScanner {
             }
         }
         guard usageRet == 0,
-              let childCPUNanos = Self.nanos(fromTicks: usage.ri_child_user_time &+ usage.ri_child_system_time)
+              let reaped = nanos(fromTicks: usage.ri_child_user_time &+ usage.ri_child_system_time)
         else { return nil }
+        return (own, reaped)
+    }
 
-        // cwd is left empty here and filled in lazily only for the few
-        // agent processes that need it, since resolving it for every process
-        // on every scan is wasteful.
-        return ScannedProcess(
-            pid: pid, ppid: ppid, name: name, path: path,
-            cpuNanos: cpuNanos, childCPUNanos: childCPUNanos, startTime: startTime,
-            cwd: ""
-        )
+    static func allPIDs(forUser user: uid_t? = nil) -> [pid_t] {
+        let stride = MemoryLayout<pid_t>.stride
+        let selector = UInt32(user == nil ? PROC_ALL_PIDS : PROC_UID_ONLY)
+        let needed = proc_listpids(selector, user ?? 0, nil, 0)
+        guard needed > 0 else { return [] }
+
+        // proc_listpids gives no "buffer was too small" signal: a completely
+        // full buffer is indistinguishable from an exact fit. So if the fill
+        // comes back full (processes appeared between the sizing and fill
+        // calls), grow and retry rather than silently truncating the table.
+        var capacity = Int(needed) / stride + 32
+        for _ in 0..<6 {
+            var pids = [pid_t](repeating: 0, count: capacity)
+            let written = proc_listpids(selector, user ?? 0, &pids, Int32(capacity * stride))
+            guard written > 0 else { return [] }
+            let count = Int(written) / stride
+            if count < capacity {
+                return Array(pids.prefix(count))
+            }
+            capacity *= 2   // buffer was full; there may be more
+        }
+        return []
     }
 
     /// PROC_PIDTASKINFO and proc_pid_rusage report CPU time in Mach

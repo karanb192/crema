@@ -32,17 +32,19 @@ final class SessionScanner: SessionScanning {
     }
 
     func run(rules: [Rule], now: Date) -> Output {
-        evaluate(scanner.snapshot(), rules: rules, now: now)
+        evaluate({ scanner.snapshot(forUser: geteuid(), readingCPUOf: $0) }, rules: rules, now: now)
     }
 
-    func evaluate(_ snapshot: [ScannedProcess], rules: [Rule], now: Date,
+    func evaluate(_ snapshot: ((ScannedProcess) -> Bool) -> [ScannedProcess], rules: [Rule], now: Date,
                   commandLineFor: (pid_t) -> CommandLine = SessionScanner.readCommandLine,
                   cwdFor: (pid_t) -> String = ProcessScanner.cwd(for:)) -> Output {
-        var processes = snapshot
         let agentRules = rules.filter { $0.enabled && $0.kind == .whileAgentWorking }
         func isAgentProcess(_ p: ScannedProcess) -> Bool {
             !p.isInAppBundle && !p.isAgentHelper && agentRules.contains { $0.matches(p) }
         }
+        // CPU counters only for agent process trees: turn detection and shell
+        // jobs need nothing else, and batch rules only need a process to exist.
+        var processes = snapshot(isAgentProcess)
 
         // Resolve argv, Claude's own session record and cwd only for the
         // agent processes that need them.
