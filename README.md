@@ -66,6 +66,8 @@ make run      # builds a release .app and launches it
 
 The cup appears in your menu bar. There is no Dock icon and no window; it is a background menu bar app.
 
+To start Crema when you sign in, open its menu and select **Open at login**. If macOS asks for approval, click **Open Login Items** and enable Crema in System Settings.
+
 ## How it works
 
 - **Power** uses [`IOPMAssertionCreateWithName`](https://developer.apple.com/documentation/iokit/1557134-iopmassertioncreatewithname), the same call `caffeinate` makes. Crema holds one system-sleep assertion and, when the screen switch is on, one display-sleep assertion.
