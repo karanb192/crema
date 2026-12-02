@@ -1,11 +1,13 @@
 import SwiftUI
 import AppKit
 import CremaCore
+import ServiceManagement
 
 /// The popover shown when the menu bar cup is clicked. Header verdict, the
 /// rules and the sessions they cover, then the "right now" intent chips.
 struct PopoverView: View {
     @EnvironmentObject private var model: AppModel
+    @State private var loginItem = LoginItem(status: .notRegistered)
 
     private let crema = Color(red: 0.706, green: 0.388, blue: 0.184) // #B4632F
 
@@ -233,6 +235,9 @@ struct PopoverView: View {
                 moreChip
             }
             screenOnRow
+            if !DemoMode.isScreenshotRun {
+                openAtLoginRow
+            }
             HStack {
                 Button("Pause Crema") { model.rest() }
                     .buttonStyle(.plain)
@@ -306,6 +311,41 @@ struct PopoverView: View {
             Spacer()
         }
         .help("The screen stays lit while anything holds the Mac awake. Without this, the screen can dim and lock while the Mac works underneath.")
+    }
+
+    /// Backed by the system Login Items list, so it stays in step with
+    /// System Settings > General > Login Items.
+    private var openAtLoginRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            switch loginItem.status {
+            case .requiresApproval:
+                Text("Open at login needs your approval.")
+                HStack {
+                    Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
+                    Button("Cancel request") { loginItem.setEnabled(false, using: SMAppService.mainApp) }
+                }
+                .controlSize(.small)
+            case .enabled, .notRegistered, .notFound:
+                Toggle("Open at login", isOn: Binding(
+                    get: { loginItem.status == .enabled },
+                    set: { loginItem.setEnabled($0, using: SMAppService.mainApp) }
+                ))
+                .toggleStyle(.checkbox)
+            default:
+                Text("Open at login is unavailable.")
+            }
+            if let error = loginItem.errorMessage {
+                Text(error)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(.system(size: 11.5))
+        .onAppear { loginItem.refresh(from: SMAppService.mainApp) }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            loginItem.refresh(from: SMAppService.mainApp)
+        }
+        .help("Start Crema when you log in to your Mac.")
     }
 
     private var menuPinActive: Bool {
