@@ -3,8 +3,8 @@
 # Update `version` and `sha256` from `scripts/release.sh` output, then the
 # release artifact URL resolves automatically.
 cask "crema" do
-  version "0.2.0"
-  sha256 "2eb1c2824775958cae7a98601072cd9122a0304d788cb9a3d02a3c45b90dcd22"
+  version "0.3.0"
+  sha256 "a8207b9c5553f66c376480947e79c342c8810ae1832d91eaeef2d5f54f65199c"
 
   url "https://github.com/karanb192/crema/releases/download/v#{version}/Crema-#{version}-arm64-mac.zip"
   name "Crema"
